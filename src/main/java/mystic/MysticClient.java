@@ -17,8 +17,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
-
-@Mod(modid = "mysticclient", name = "Mystic Client", version = "1.1", clientSideOnly = true)
+@Mod(modid = "mysticmenu", name = "Mystic Client", version = "1.1", clientSideOnly = true)
 public class MysticClient {
 
     static final String[] NAMES = {"FPS", "Coordenadas", "CPS", "Teclas WASD", "Toggle Sprint"};
