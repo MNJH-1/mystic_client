@@ -458,4 +458,271 @@ public class MysticClient {
             empty = false;
             int row = y + slot * 18;
             RenderHelper.enableGUIStandardItemLighting();
-    
+            mc.getRenderItem().renderItemAndEffectIntoGUI(item, x, row);
+            RenderHelper.disableStandardItemLighting();
+            GlStateManager.color(1F, 1F, 1F, 1F);
+            if (item.isItemStackDamageable()) {
+                mc.fontRendererObj.drawStringWithShadow(
+                        "" + (item.getMaxDamage() - item.getItemDamage()), x + 20, row + 4, 0xFFFFFF);
+            }
+        }
+        if (empty && mc.currentScreen instanceof Editor) box(mc, x, y, 52, 72, "Armor", false);
+    }
+
+    static void drawPotions(Minecraft mc, int x, int y) {
+        if (mc.thePlayer == null) return;
+        int row = 0;
+        for (PotionEffect effect : mc.thePlayer.getActivePotionEffects()) {
+            String level = effect.getAmplifier() > 0 ? " " + (effect.getAmplifier() + 1) : "";
+            mc.fontRendererObj.drawStringWithShadow(I18n.format(effect.getEffectName()) + level
+                    + " " + Potion.getDurationString(effect), x, y + row * 11, 0xC99BFF);
+            row++;
+        }
+        if (row == 0 && mc.currentScreen instanceof Editor) box(mc, x, y, 110, 46, "Pocoes", false);
+    }
+
+    static int rainbow(int shift) {
+        float hue = (System.currentTimeMillis() + shift * 10L) % 3000L / 3000F;
+        return java.awt.Color.HSBtoRGB(hue, 0.8F, 1F) & 0xFFFFFF;
+    }
+
+    // Caixa com sombra roxa e borda azul
+    static void box(Minecraft mc, int x, int y, int w, int h, String text, boolean pressed) {
+        Gui.drawRect(x + 3, y + 3, x + w + 3, y + h + 3, 0xCC2A1A55);
+        Gui.drawRect(x, y, x + w, y + h, 0xFF66DDEE);
+        Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, pressed ? 0xEE101810 : 0xEE7A6E50);
+        mc.fontRendererObj.drawStringWithShadow(text,
+                x + (w - mc.fontRendererObj.getStringWidth(text)) / 2, y + (h - 8) / 2,
+                pressed ? 0x33FF44 : ON[6] ? rainbow(x + y) : 0xFFAA22);
+    }
+
+    public static class PencilButton extends GuiButton {
+        public PencilButton(int id, int x, int y) {
+            super(id, x, y, 18, 18, "");
+        }
+
+        @Override
+        public void drawButton(Minecraft mc, int mouseX, int mouseY) {
+            boolean over = mouseX >= xPosition && mouseY >= yPosition
+                    && mouseX < xPosition + 18 && mouseY < yPosition + 18;
+            drawRect(xPosition, yPosition, xPosition + 18, yPosition + 18,
+                    over ? 0xFF6A2FB5 : 0xFF33205A);
+            for (int i = 0; i < 12; i++) {
+                int color = i < 2 ? 0xFF222222 : i < 4 ? 0xFFE8C090
+                        : i < 10 ? 0xFFFFCC22 : 0xFFFF6688;
+                int px = xPosition + 2 + i;
+                int py = yPosition + 13 - i;
+                drawRect(px, py, px + 3, py + 3, color);
+            }
+        }
+    }
+
+    // Tela para arrastar cada item
+    public static class Editor extends GuiScreen {
+        private int dragging = -1;
+        private int offsetX, offsetY;
+
+        @Override
+        public void initGui() {
+            buttonList.clear();
+            buttonList.add(new GuiButton(0, width / 2 - 102, height - 28, 100, 20, "Pronto"));
+            buttonList.add(new GuiButton(1, width / 2 + 2, height - 28, 100, 20, "Resetar"));
+        }
+
+        @Override
+        protected void actionPerformed(GuiButton button) throws IOException {
+            if (button.id == 0) mc.displayGuiScreen(new ModMenu());
+            if (button.id == 1) {
+                for (int i = 0; i < POS.length; i++) {
+                    POS[i][0] = DEFAULT[i][0];
+                    POS[i][1] = DEFAULT[i][1];
+                }
+            }
+        }
+
+        @Override
+        protected void mouseClicked(int mouseX, int mouseY, int button) throws IOException {
+            for (int i = POS.length - 1; i >= 0; i--) {
+                int[] p = place(mc, i);
+                if (enabled(i) && mouseX >= p[0] && mouseX < p[0] + SIZE[i][0]
+                        && mouseY >= p[1] && mouseY < p[1] + SIZE[i][1]) {
+                    dragging = i;
+                    offsetX = mouseX - p[0];
+                    offsetY = mouseY - p[1];
+                    return;
+                }
+            }
+            super.mouseClicked(mouseX, mouseY, button);
+        }
+
+        @Override
+        protected void mouseClickMove(int mouseX, int mouseY, int button, long time) {
+            if (dragging < 0) return;
+            POS[dragging][0] = mouseX - offsetX;
+            POS[dragging][1] = mouseY - offsetY;
+            POS[dragging] = place(mc, dragging);
+        }
+
+        @Override
+        protected void mouseReleased(int mouseX, int mouseY, int button) {
+            dragging = -1;
+            super.mouseReleased(mouseX, mouseY, button);
+        }
+
+        @Override
+        public void onGuiClosed() {
+            save();
+        }
+
+        @Override
+        public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+            drawRect(0, 0, width, height, 0x66000000);
+            drawCenteredString(fontRendererObj, "Arraste para mover (ligue o item no menu)",
+                    width / 2, height / 2, 0xC99BFF);
+            for (int i = 0; i < POS.length; i++) {
+                if (enabled(i)) draw(mc, i);
+            }
+            super.drawScreen(mouseX, mouseY, partialTicks);
+        }
+
+        @Override
+        public boolean doesGuiPauseGame() {
+            return false;
+        }
+    }
+
+    public static class ModMenu extends GuiScreen {
+        @Override
+        public void initGui() {
+            buttonList.clear();
+            for (int i = 0; i < NAMES.length; i++) {
+                add(i, i, label(i));
+            }
+            add(97, 11, "Otimizar FPS: " + state(boost));
+            add(98, 12, "Mira...");
+            add(96, 13, "Teclas...");
+            buttonList.add(new PencilButton(99, width / 2 + 116, height / 2 - 96));
+        }
+
+        private void add(int id, int slot, String text) {
+            buttonList.add(new GuiButton(id, width / 2 - 132 + (slot % 2) * 134,
+                    height / 2 - 72 + (slot / 2) * 22, 130, 20, text));
+        }
+
+        private String state(boolean on) {
+            return on ? "\u00a7aLIGADO" : "\u00a7cDESLIGADO";
+        }
+
+        private String label(int i) {
+            return NAMES[i] + ": " + state(ON[i]);
+        }
+
+        @Override
+        protected void actionPerformed(GuiButton button) throws IOException {
+            if (button.id == 96) {
+                mc.displayGuiScreen(new KeyScreen());
+                return;
+            }
+            if (button.id == 97) {
+                setBoost(mc, !boost);
+                button.displayString = "Otimizar FPS: " + state(boost);
+                return;
+            }
+            if (button.id == 98) {
+                mc.displayGuiScreen(new CrosshairScreen());
+                return;
+            }
+            if (button.id == 99) {
+                mc.displayGuiScreen(new Editor());
+                return;
+            }
+            int i = button.id;
+            ON[i] = !ON[i];
+            button.displayString = label(i);
+            save();
+            if (i == 4 && !ON[i]) {
+                KeyBinding.setKeyBindState(mc.gameSettings.keyBindSprint.getKeyCode(), false);
+            }
+        }
+
+        @Override
+        protected void keyTyped(char typed, int key) throws IOException {
+            if (key == KEYS[2] || key == Keyboard.KEY_RSHIFT) {
+                mc.displayGuiScreen(null);
+            } else {
+                super.keyTyped(typed, key);
+            }
+        }
+
+        @Override
+        public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+            drawRect(width / 2 - 140, height / 2 - 100, width / 2 + 140, height / 2 + 86, 0xDD1B0B33);
+            drawCenteredString(fontRendererObj, "MYSTIC CLIENT", width / 2, height / 2 - 88, 0xB57BFF);
+            super.drawScreen(mouseX, mouseY, partialTicks);
+        }
+
+        @Override
+        public boolean doesGuiPauseGame() {
+            return false;
+        }
+    }
+
+    // Tela para escolher os botoes
+    public static class KeyScreen extends GuiScreen {
+        private int waiting = -1;
+
+        @Override
+        public void initGui() {
+            buttonList.clear();
+            for (int i = 0; i < KEYS.length; i++) {
+                String key = waiting == i ? "aperte uma tecla..." : Keyboard.getKeyName(KEYS[i]);
+                buttonList.add(new GuiButton(i, width / 2 - 100, 40 + i * 24, 200, 20,
+                        KEY_NAMES[i] + ": " + key));
+            }
+            buttonList.add(new GuiButton(3, width / 2 - 100, 112, 200, 20,
+                    "Freelook: " + (freelookToggle ? "apertar liga/desliga" : "segurar")));
+            buttonList.add(new GuiButton(4, width / 2 - 60, 146, 120, 20, "Voltar"));
+        }
+
+        @Override
+        protected void actionPerformed(GuiButton button) throws IOException {
+            if (button.id == 4) {
+                mc.displayGuiScreen(new ModMenu());
+                return;
+            }
+            if (button.id == 3) {
+                freelookToggle = !freelookToggle;
+                save();
+            } else {
+                waiting = button.id;
+            }
+            initGui();
+        }
+
+        @Override
+        protected void keyTyped(char typed, int key) throws IOException {
+            if (waiting < 0) {
+                super.keyTyped(typed, key);
+                return;
+            }
+            if (key != Keyboard.KEY_ESCAPE && key != Keyboard.KEY_NONE) {
+                KEYS[waiting] = key;
+                save();
+            }
+            waiting = -1;
+            initGui();
+        }
+
+        @Override
+        public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+            drawRect(0, 0, width, height, 0xAA000000);
+            drawCenteredString(fontRendererObj, "TECLAS", width / 2, 20, 0xB57BFF);
+            super.drawScreen(mouseX, mouseY, partialTicks);
+        }
+
+        @Override
+        public boolean doesGuiPauseGame() {
+            return false;
+        }
+    }
+}
