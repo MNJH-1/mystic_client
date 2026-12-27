@@ -1,4 +1,4 @@
-package com.github.mnjh-1.mystic_client.init;
+package com.github.mnjh1.mystic_client.init;
 
 import org.spongepowered.asm.lib.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
