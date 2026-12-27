@@ -3,8 +3,12 @@ package mystic;
 import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import com.mojang.authlib.GameProfile;
+import net.minecraft.block.Block;
+import net.minecraft.util.BlockPos;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityOtherPlayerMP;
 import net.minecraft.client.gui.GuiButton;
@@ -35,8 +39,51 @@ public class Replay {
     static boolean recording, playing, paused;
     static float camYaw, camPitch;
     private static final List<Frame> frames = new ArrayList<Frame>();
-    private static String world;
     private static int dimension;
+    // Cenario gravado: colunas de 16x16 com 48 blocos de altura
+    static final int TALL = 48, MAX_CHUNKS = 400;
+    private static final Map<Long, char[]> terrain = new LinkedHashMap<Long, char[]>();
+    private static final Map<Long, char[]> undo = new HashMap<Long, char[]>();
+    private static final LinkedList<Long> pending = new LinkedList<Long>();
+    private static int originX, originZ, baseY, shiftX, shiftZ;
+
+    static long key(int x, int z) {
+        return ((long) x << 32) | (z & 0xFFFFFFFFL);
+    }
+
+    private static boolean loaded(Minecraft mc, int x, int z) {
+        return !mc.theWorld.getChunkProvider().provideChunk(x, z).isEmpty();
+    }
+
+    // Salva uma coluna nova por vez, para nao travar
+    private static void capture(Minecraft mc) {
+        if (terrain.size() >= MAX_CHUNKS) return;
+        int px = (int) Math.floor(mc.thePlayer.posX) >> 4;
+        int pz = (int) Math.floor(mc.thePlayer.posZ) >> 4;
+        for (int x = px - 2; x <= px + 2; x++) {
+            for (int z = pz - 2; z <= pz + 2; z++) {
+                if (terrain.containsKey(key(x, z)) || !loaded(mc, x, z)) continue;
+                char[] data = new char[256 * TALL];
+                for (int i = 0; i < data.length; i++) {
+                    BlockPos pos = new BlockPos(x * 16 + (i & 15), baseY + (i >> 8), z * 16 + ((i >> 4) & 15));
+                    data[i] = (char) Block.getStateId(mc.theWorld.getBlockState(pos));
+                }
+                terrain.put(key(x, z), data);
+                return;
+            }
+        }
+    }
+
+    // Monta (ou desfaz) o cenario so na sua tela, sem mudar o mundo salvo
+    private static void build(Minecraft mc, long chunk, char[] data, char[] old) {
+        int x = (int) (chunk >> 32), z = (int) chunk;
+        for (int i = 0; i < data.length; i++) {
+            BlockPos pos = new BlockPos(x * 16 + (i & 15), 180 + (i >> 8), z * 16 + ((i >> 4) & 15));
+            char now = (char) Block.getStateId(mc.theWorld.getBlockState(pos));
+            if (old != null) old[i] = now;
+            if (now != data[i]) mc.theWorld.setBlockState(pos, Block.getStateById(data[i]), 2);
+        }
+    }
     private static float time, speed = 1F;
     private static int lastIndex = -1;
     private static long lastNano;
@@ -59,12 +106,11 @@ public class Replay {
 
     static void record(Minecraft mc) {
         if (recording || playing || mc.thePlayer == null) return;
-        if (!mc.isSingleplayer()) {
-            message("O replay funciona so em Um jogador.");
-            return;
-        }
         frames.clear();
-        world = mc.getIntegratedServer().getFolderName();
+        terrain.clear();
+        originX = (int) Math.floor(mc.thePlayer.posX) >> 4;
+        originZ = (int) Math.floor(mc.thePlayer.posZ) >> 4;
+        baseY = Math.max(0, Math.min(208, (int) mc.thePlayer.posY - 16));
         dimension = mc.theWorld.provider.getDimensionId();
         recording = true;
         message("Gravando...");
@@ -84,11 +130,12 @@ public class Replay {
         if (frames.isEmpty()) return;
         String name = new SimpleDateFormat("dd-MM-yyyy_HH-mm-ss").format(new Date());
         try {
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
-                    new FileOutputStream(new File(folder(), name + ".rep"))));
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(
+                    new FileOutputStream(new File(folder(), name + ".mrp")))));
             try {
-                out.writeUTF(world);
-                out.writeInt(dimension);
+                out.writeInt(originX);
+                out.writeInt(originZ);
+                out.writeInt(baseY);
                 out.writeInt(frames.size());
                 for (Frame f : frames) {
                     out.writeDouble(f.x);
@@ -105,6 +152,11 @@ public class Replay {
                         out.writeInt(f.metas[i]);
                     }
                 }
+                out.writeInt(terrain.size());
+                for (Map.Entry<Long, char[]> e : terrain.entrySet()) {
+                    out.writeLong(e.getKey());
+                    for (char c : e.getValue()) out.writeChar(c);
+                }
             } finally {
                 out.close();
             }
@@ -119,14 +171,16 @@ public class Replay {
         if (recording) return "Pare a gravacao primeiro.";
         if (playing) leave(mc);
         try {
-            DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)));
+            DataInputStream in = new DataInputStream(new BufferedInputStream(
+                    new GZIPInputStream(new FileInputStream(file))));
             try {
-                String savedWorld = in.readUTF();
-                int savedDimension = in.readInt();
-                if (!savedWorld.equals(mc.getIntegratedServer().getFolderName())
-                        || savedDimension != mc.theWorld.provider.getDimensionId()) {
-                    return "Abra o mundo " + savedWorld + " (mesma dimensao).";
-                }
+                // O cenario e montado no alto, perto de onde voce esta
+                int savedX = in.readInt();
+                int savedZ = in.readInt();
+                int savedY = in.readInt();
+                shiftX = (((int) Math.floor(mc.thePlayer.posX) >> 4) - savedX) * 16;
+                shiftZ = (((int) Math.floor(mc.thePlayer.posZ) >> 4) - savedZ) * 16;
+                int shiftY = 180 - savedY;
                 int count = in.readInt();
                 frames.clear();
                 for (int n = 0; n < count && n < MAX; n++) {
@@ -144,7 +198,22 @@ public class Replay {
                         f.items[i] = in.readInt();
                         f.metas[i] = in.readInt();
                     }
+                    f.x += shiftX;
+                    f.y += shiftY;
+                    f.z += shiftZ;
                     frames.add(f);
+                }
+                terrain.clear();
+                undo.clear();
+                pending.clear();
+                int chunks = in.readInt();
+                for (int n = 0; n < chunks && n < MAX_CHUNKS; n++) {
+                    long saved = in.readLong();
+                    long moved = key((int) (saved >> 32) + shiftX / 16, (int) saved + shiftZ / 16);
+                    char[] data = new char[256 * TALL];
+                    for (int i = 0; i < data.length; i++) data[i] = in.readChar();
+                    terrain.put(moved, data);
+                    pending.add(moved);
                 }
             } finally {
                 in.close();
@@ -186,6 +255,12 @@ public class Replay {
 
     private static void leave(Minecraft mc) {
         playing = false;
+        if (mc.theWorld != null && mc.theWorld == level) {
+            for (Map.Entry<Long, char[]> e : undo.entrySet()) build(mc, e.getKey(), e.getValue(), null);
+        }
+        undo.clear();
+        pending.clear();
+        terrain.clear();
         if (mc.thePlayer != null) {
             mc.setRenderViewEntity(mc.thePlayer);
             mc.thePlayer.movementInput = new MovementInputFromOptions(mc.gameSettings);
@@ -217,6 +292,7 @@ public class Replay {
             return;
         }
         if (recording && !mc.isGamePaused()) {
+            capture(mc);
             Frame f = new Frame();
             f.x = mc.thePlayer.posX;
             f.y = mc.thePlayer.getEntityBoundingBox().minY;
@@ -237,6 +313,16 @@ public class Replay {
             }
             frames.add(f);
             if (frames.size() >= MAX || mc.theWorld.provider.getDimensionId() != dimension) stop(mc);
+        }
+        if (playing && !pending.isEmpty()) {
+            long chunk = pending.removeFirst();
+            if (loaded(mc, (int) (chunk >> 32), (int) chunk)) {
+                char[] old = new char[256 * TALL];
+                build(mc, chunk, terrain.get(chunk), old);
+                undo.put(chunk, old);
+            } else {
+                pending.add(chunk);
+            }
         }
         if (playing && !frames.isEmpty()) {
             int index = Math.min((int) time, frames.size() - 1);
@@ -345,7 +431,7 @@ public class Replay {
             buttonList.clear();
             files = folder().listFiles(new FilenameFilter() {
                 public boolean accept(File dir, String name) {
-                    return name.endsWith(".rep");
+                    return name.endsWith(".mrp");
                 }
             });
             if (files == null) files = new File[0];
@@ -394,7 +480,7 @@ public class Replay {
             drawRect(0, 0, width, height, 0xCC0B0418);
             drawCenteredString(fontRendererObj, "GALERIA DE REPLAYS", width / 2, 14, 0xB57BFF);
             for (int row = 0; row < 5 && page * 5 + row < files.length; row++) {
-                String name = files[page * 5 + row].getName().replace(".rep", "").replace('_', ' ');
+                String name = files[page * 5 + row].getName().replace(".mrp", "").replace('_', ' ');
                 drawString(fontRendererObj, name, width / 2 - 140, 40 + row * 24, 0xFFFFFF);
             }
             if (files.length == 0) {
