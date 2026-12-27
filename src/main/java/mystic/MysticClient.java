@@ -1,109 +1,135 @@
-src/main/java/mystic/MysticClient.java.
-  package mystic;
+package mystic;
 
 import java.io.IOException;
-import java.util.Random;
+import java.util.ArrayList;
+import java.util.List;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.*;
-import net.minecraft.client.renderer.GlStateManager;
-import net.minecraftforge.client.event.GuiOpenEvent;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.settings.KeyBinding;
+import net.minecraftforge.client.event.MouseEvent;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.InputEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.lwjgl.input.Keyboard;
 
-@Mod(modid = "mysticclient", name = "Mystic Client", version = "1.0", clientSideOnly = true)
+@Mod(modid = "mysticclient", name = "Mystic Client", version = "1.1", clientSideOnly = true)
 public class MysticClient {
+
+    static final String[] NAMES = {"FPS", "Coordenadas", "CPS", "Teclas WASD", "Toggle Sprint"};
+    static final boolean[] ON = {true, true, false, false, false};
+
+    private final List<Long> clicks = new ArrayList<Long>();
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         MinecraftForge.EVENT_BUS.register(this);
     }
 
-    // Troca o menu original pelo nosso
+    // Abre o menu com X ou Shift direito
     @SubscribeEvent
-    public void onGuiOpen(GuiOpenEvent event) {
-        if (event.gui instanceof GuiMainMenu) {
-            event.gui = new Menu();
+    public void onKey(InputEvent.KeyInputEvent event) {
+        int key = Keyboard.getEventKey();
+        Minecraft mc = Minecraft.getMinecraft();
+        if (Keyboard.getEventKeyState() && mc.currentScreen == null
+                && (key == Keyboard.KEY_X || key == Keyboard.KEY_RSHIFT)) {
+            mc.displayGuiScreen(new ModMenu());
         }
     }
 
-    public static class Menu extends GuiScreen {
-        private final float[][] stars = new float[80][3];
+    @SubscribeEvent
+    public void onMouse(MouseEvent event) {
+        if (event.button == 0 && event.buttonstate) {
+            clicks.add(System.currentTimeMillis());
+        }
+    }
 
-        public Menu() {
-            Random random = new Random();
-            for (float[] s : stars) {
-                s[0] = random.nextFloat();
-                s[1] = random.nextFloat();
-                s[2] = 0.2F + random.nextFloat();
-            }
+    @SubscribeEvent
+    public void onTick(TickEvent.ClientTickEvent event) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (event.phase == TickEvent.Phase.START && ON[4] && mc.thePlayer != null) {
+            KeyBinding.setKeyBindState(mc.gameSettings.keyBindSprint.getKeyCode(), true);
+        }
+    }
+
+    // Desenha as informacoes na tela
+    @SubscribeEvent
+    public void onRender(RenderGameOverlayEvent.Text event) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.gameSettings.showDebugInfo || mc.thePlayer == null) return;
+
+        long now = System.currentTimeMillis();
+        while (!clicks.isEmpty() && now - clicks.get(0) > 1000) clicks.remove(0);
+
+        List<String> lines = new ArrayList<String>();
+        if (ON[0]) lines.add("FPS: " + Minecraft.getDebugFPS());
+        if (ON[1]) lines.add("XYZ: " + (int) Math.floor(mc.thePlayer.posX) + " "
+                + (int) Math.floor(mc.thePlayer.posY) + " " + (int) Math.floor(mc.thePlayer.posZ));
+        if (ON[2]) lines.add("CPS: " + clicks.size());
+        if (ON[3]) {
+            String keys = "";
+            if (mc.gameSettings.keyBindForward.isKeyDown()) keys += "W ";
+            if (mc.gameSettings.keyBindLeft.isKeyDown()) keys += "A ";
+            if (mc.gameSettings.keyBindBack.isKeyDown()) keys += "S ";
+            if (mc.gameSettings.keyBindRight.isKeyDown()) keys += "D ";
+            lines.add("Teclas: " + keys);
         }
 
+        int y = 4;
+        for (String line : lines) {
+            mc.fontRendererObj.drawStringWithShadow(line, 4, y, 0xC99BFF);
+            y += 11;
+        }
+    }
+
+    public static class ModMenu extends GuiScreen {
         @Override
         public void initGui() {
             buttonList.clear();
-            int x = width / 2 - 90;
-            int y = height / 2 - 30;
-            buttonList.add(new MysticButton(0, x, y, 180, "Um jogador"));
-            buttonList.add(new MysticButton(1, x, y + 25, 180, "Multijogador"));
-            buttonList.add(new MysticButton(2, x, y + 50, 88, "Opcoes"));
-            buttonList.add(new MysticButton(3, x + 92, y + 50, 88, "Sair"));
+            for (int i = 0; i < NAMES.length; i++) {
+                buttonList.add(new GuiButton(i, width / 2 - 80, height / 2 - 60 + i * 24,
+                        160, 20, label(i)));
+            }
+        }
+
+        private String label(int i) {
+            return NAMES[i] + ": " + (ON[i] ? "\u00a7aLIGADO" : "\u00a7cDESLIGADO");
         }
 
         @Override
         protected void actionPerformed(GuiButton button) throws IOException {
-            if (button.id == 0) mc.displayGuiScreen(new GuiSelectWorld(this));
-            if (button.id == 1) mc.displayGuiScreen(new GuiMultiplayer(this));
-            if (button.id == 2) mc.displayGuiScreen(new GuiOptions(this, mc.gameSettings));
-            if (button.id == 3) mc.shutdown();
+            int i = button.id;
+            ON[i] = !ON[i];
+            button.displayString = label(i);
+            if (i == 4 && !ON[i]) {
+                KeyBinding.setKeyBindState(mc.gameSettings.keyBindSprint.getKeyCode(), false);
+            }
+        }
+
+        @Override
+        protected void keyTyped(char typed, int key) throws IOException {
+            if (key == Keyboard.KEY_X || key == Keyboard.KEY_RSHIFT) {
+                mc.displayGuiScreen(null);
+            } else {
+                super.keyTyped(typed, key);
+            }
         }
 
         @Override
         public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-            // Fundo roxo escuro
-            drawGradientRect(0, 0, width, height, 0xFF1B0B33, 0xFF05030D);
-
-            // Estrelas subindo
-            float time = (Minecraft.getSystemTime() % 100000L) / 100000F;
-            for (float[] s : stars) {
-                float pos = (s[1] - time * (int) (s[2] * 8 + 1)) % 1F;
-                if (pos < 0) pos += 1F;
-                int x = (int) (s[0] * width);
-                int y = (int) (pos * height);
-                drawRect(x, y, x + 1, y + 1, 0xAAC9A6FF);
-            }
-
-            // Titulo grande
-            GlStateManager.pushMatrix();
-            GlStateManager.translate(width / 2F, height / 2F - 75, 0);
-            GlStateManager.scale(3F, 3F, 1F);
-            drawCenteredString(fontRendererObj, "MYSTIC", 0, 0, 0xFFB57BFF);
-            GlStateManager.popMatrix();
-            drawCenteredString(fontRendererObj, "C L I E N T", width / 2, height / 2 - 47, 0xFFFFFFFF);
-
-            drawString(fontRendererObj, "Mystic Client 1.0 | 1.8.9", 4, height - 12, 0xFF8877AA);
-
+            drawRect(width / 2 - 95, height / 2 - 90, width / 2 + 95, height / 2 + 68, 0xDD1B0B33);
+            drawCenteredString(fontRendererObj, "MYSTIC CLIENT", width / 2, height / 2 - 78, 0xB57BFF);
             super.drawScreen(mouseX, mouseY, partialTicks);
-        }
-    }
-
-    public static class MysticButton extends GuiButton {
-        public MysticButton(int id, int x, int y, int w, String text) {
-            super(id, x, y, w, 21, text);
         }
 
         @Override
-        public void drawButton(Minecraft mc, int mouseX, int mouseY) {
-            if (!visible) return;
-            hovered = mouseX >= xPosition && mouseY >= yPosition
-                    && mouseX < xPosition + width && mouseY < yPosition + height;
-            drawRect(xPosition, yPosition, xPosition + width, yPosition + height,
-                    hovered ? 0xCC6A2FB5 : 0x88000000);
-            drawRect(xPosition, yPosition + height - 1, xPosition + width, yPosition + height, 0xFFB57BFF);
-            drawCenteredString(mc.fontRendererObj, displayString,
-                    xPosition + width / 2, yPosition + 6, 0xFFFFFFFF);
+        public boolean doesGuiPauseGame() {
+            return false;
         }
     }
 }
