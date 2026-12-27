@@ -40,15 +40,15 @@ import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
-@Mod(modid = "mysticmenu", name = "Mystic Client", version = "1.8", clientSideOnly = true)
+@Mod(modid = "mysticmenu", name = "Mystic Client", version = "1.9", clientSideOnly = true)
 public class MysticClient {
 
     static final String[] NAMES = {"FPS", "Coordenadas", "CPS", "Teclas WASD", "Toggle Sprint",
             "Sem Chuva", "Arco-iris", "FOV Dinamico",
             "Armadura", "Pocoes", "Ping",
-            "Servidor", "Nick Falso"};
+            "Servidor", "Nick Falso", "Visao Noturna"};
     static final boolean[] ON = {true, true, false, false, false, false, false, true,
-            false, false, false, false, false};
+            false, false, false, false, false, false};
 
     // Posicoes de: FPS, Coordenadas, CPS, Teclas, Armadura, Pocoes, Ping
     static final int[][] DEFAULT = {{4, 4}, {4, 26}, {4, 48}, {4, 72}, {200, 4}, {300, 40}, {100, 4}, {4, 160}};
@@ -321,6 +321,12 @@ public class MysticClient {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
         updateTab(mc);
+        // Visao noturna: brilho no maximo
+        if (ON[13]) {
+            mc.gameSettings.gammaSetting = 100F;
+        } else if (mc.gameSettings.gammaSetting > 1F) {
+            mc.gameSettings.gammaSetting = 1F;
+        }
         // Aplica a otimizacao sozinha ao entrar no mundo
         if (boost && !boostChecked && mc.theWorld != null) {
             setBoost(mc, true);
@@ -696,17 +702,17 @@ public class MysticClient {
             for (int i = 0; i < NAMES.length; i++) {
                 add(i, i, label(i));
             }
-            add(97, 13, "Otimizar FPS: " + state(boost));
-            add(98, 14, "Mira...");
-            add(96, 15, "Teclas...");
-            add(95, 16, "Mudar Nick...");
-            add(94, 17, "Replay...");
+            add(97, 14, "Otimizar FPS: " + state(boost));
+            add(98, 15, "Mira...");
+            add(96, 16, "Teclas...");
+            add(95, 17, "Mudar Nick...");
+            add(94, 18, "Replay...");
             buttonList.add(new PencilButton(99, width / 2 + 116, height / 2 - 112));
         }
 
         private void add(int id, int slot, String text) {
             buttonList.add(new GuiButton(id, width / 2 - 132 + (slot % 2) * 134,
-                    height / 2 - 90 + (slot / 2) * 22, 130, 20, text));
+                    height / 2 - 90 + (slot / 2) * 20, 130, 19, text));
         }
 
         private String state(boolean on) {
@@ -764,7 +770,7 @@ public class MysticClient {
 
         @Override
         public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-            drawRect(width / 2 - 140, height / 2 - 116, width / 2 + 140, height / 2 + 110, 0xDD1B0B33);
+            drawRect(width / 2 - 140, height / 2 - 116, width / 2 + 140, height / 2 + 114, 0xDD1B0B33);
             drawCenteredString(fontRendererObj, "MYSTIC CLIENT", width / 2, height / 2 - 104, 0xB57BFF);
             super.drawScreen(mouseX, mouseY, partialTicks);
         }

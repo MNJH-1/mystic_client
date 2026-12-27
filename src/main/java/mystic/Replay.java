@@ -89,6 +89,7 @@ public class Replay {
     private static long lastNano;
     private static Object level;
     private static double backX, backY, backZ;
+    private static long lastJump;
     private static WorldSettings.GameType backMode;
 
     static File folder() {
@@ -345,6 +346,7 @@ public class Replay {
         paused = false;
         lastNano = System.nanoTime();
         watching = true;
+        lastJump = System.currentTimeMillis() + 2000;
 
         // Leva voce ate a cena, no criativo e voando
         backX = mc.thePlayer.posX;
@@ -368,8 +370,11 @@ public class Replay {
                 if (player == null) return;
                 if (mode == null) {
                     backMode = player.theItemInWorldManager.getGameType();
-                    player.setGameType(WorldSettings.GameType.CREATIVE);
+                    // Aventura (nao quebra nem coloca blocos), mas voando
+                    player.setGameType(WorldSettings.GameType.ADVENTURE);
+                    player.capabilities.allowFlying = true;
                     player.capabilities.isFlying = true;
+                    player.capabilities.disableDamage = true;
                     player.sendPlayerAbilities();
                 }
                 player.fallDistance = 0;
@@ -525,6 +530,23 @@ public class Replay {
             }
         }
         lastIndex = index;
+        follow(mc, find(frame, frame.length > 0 ? frame[0].key : 0, null));
+    }
+
+    // Teleporta voce junto quando o seu boneco se afasta
+    private static void follow(Minecraft mc, final Snap me) {
+        if (me == null || System.currentTimeMillis() - lastJump < 1000
+                || mc.thePlayer.getDistanceSq(me.x, me.y, me.z) < 12 * 12) return;
+        lastJump = System.currentTimeMillis();
+        final IntegratedServer server = mc.getIntegratedServer();
+        final UUID id = mc.thePlayer.getUniqueID();
+        if (server == null) return;
+        server.addScheduledTask(new Runnable() {
+            public void run() {
+                EntityPlayerMP player = server.getConfigurationManager().getPlayerByUUID(id);
+                if (player != null && watching) player.setPositionAndUpdate(me.x, me.y + 2, me.z);
+            }
+        });
     }
 
     @SubscribeEvent
