@@ -37,7 +37,15 @@ import org.lwjgl.input.Keyboard;
 public class Replay {
     static final int MAX = 20 * 60 * 10; // 10 minutos
     static final int LIMIT = 40;         // mobs e players por instante
-    static final int TALL = 48, MAX_CHUNKS = 400, HEIGHT = 180;
+    static final int MAX_CHUNKS = 900;
+
+    // Um mapa visitado (lobby, sala de espera, partida...)
+    static class Scene {
+        final Map<Long, char[][]> columns = new LinkedHashMap<Long, char[][]>(); // como era ao chegar
+        final Map<Long, char[][]> latest = new HashMap<Long, char[][]>();        // como esta agora
+        final List<Long> order = new ArrayList<Long>();
+        final List<int[]> changes = new ArrayList<int[]>(); // instante, x, y, z, bloco
+    }
 
     // Quem apareceu na gravacao
     static class Info {
@@ -81,15 +89,19 @@ public class Replay {
     private static final List<Snap[]> frames = new ArrayList<Snap[]>();
     private static final Map<Integer, Info> infos = new HashMap<Integer, Info>();
     private static final Map<Integer, EntityLivingBase> actors = new HashMap<Integer, EntityLivingBase>();
-    private static final Map<Long, char[]> terrain = new LinkedHashMap<Long, char[]>();
-    private static final Map<Long, char[]> undo = new HashMap<Long, char[]>();
-    private static final LinkedList<Long> pending = new LinkedList<Long>();
-    private static int originX, originZ, baseY, dimension, lastIndex;
+    private static final List<Scene> scenes = new ArrayList<Scene>();
+    private static final List<Integer> sceneOf = new ArrayList<Integer>();
+    private static final Map<UUID, Integer> keys = new HashMap<UUID, Integer>();
+    private static final Map<Long, ExtendedBlockStorage[]> built = new HashMap<Long, ExtendedBlockStorage[]>();
+    private static final Map<Chunk, ExtendedBlockStorage[]> originals = new HashMap<Chunk, ExtendedBlockStorage[]>();
+    private static int lastIndex, sceneNow, changeAt, cursor, saved;
+    private static Object recordWorld;
+    private static double lastX, lastY, lastZ;
     private static float time, speed;
     private static long lastNano;
     private static Object level;
     private static double backX, backY, backZ;
-    private static long lastJump;
+    private static boolean jump;
     private static WorldSettings.GameType backMode;
 
     static File folder() {
@@ -119,11 +131,11 @@ public class Replay {
         if (recording || watching || mc.thePlayer == null) return;
         frames.clear();
         infos.clear();
-        terrain.clear();
-        originX = (int) Math.floor(mc.thePlayer.posX) >> 4;
-        originZ = (int) Math.floor(mc.thePlayer.posZ) >> 4;
-        baseY = Math.max(0, Math.min(208, (int) mc.thePlayer.posY - 16));
-        dimension = mc.theWorld.provider.getDimensionId();
+        scenes.clear();
+        sceneOf.clear();
+        keys.clear();
+        saved = 0;
+        recordWorld = null;
         recording = true;
         message("Gravando...");
     }
@@ -142,8 +154,10 @@ public class Replay {
     }
 
     private static Snap snap(Minecraft mc, EntityLivingBase e) {
-        int k = e.getEntityId();
-        if (!infos.containsKey(k)) {
+        Integer found = keys.get(e.getUniqueID());
+        int k = found != null ? found : keys.size();
+        if (found == null || !infos.containsKey(k)) {
+            keys.put(e.getUniqueID(), k);
             Info info = new Info();
             if (e instanceof EntityPlayer) {
                 GameProfile profile = ((EntityPlayer) e).getGameProfile();
@@ -179,7 +193,20 @@ public class Replay {
     }
 
     private static void recordTick(Minecraft mc) {
-        capture(mc);
+        double px = mc.thePlayer.posX, py = mc.thePlayer.posY, pz = mc.thePlayer.posZ;
+        double jump = (px - lastX) * (px - lastX) + (py - lastY) * (py - lastY) + (pz - lastZ) * (pz - lastZ);
+        // Trocou de mundo ou foi teleportado: comeca um mapa novo
+        if (scenes.isEmpty() || (scenes.size() < 30 && (mc.theWorld != recordWorld || jump > 40 * 40))) {
+            scenes.add(new Scene());
+            recordWorld = mc.theWorld;
+            cursor = 0;
+        }
+        lastX = px;
+        lastY = py;
+        lastZ = pz;
+        Scene scene = scenes.get(scenes.size() - 1);
+        capture(mc, scene);
+        watchChanges(mc, scene);
         List<Snap> list = new ArrayList<Snap>();
         Snap me = snap(mc, mc.thePlayer);
         if (me != null) list.add(me);
@@ -191,25 +218,57 @@ public class Replay {
             if (other != null) list.add(other);
         }
         frames.add(list.toArray(new Snap[list.size()]));
+        sceneOf.add(scenes.size() - 1);
     }
 
-    // Salva uma coluna nova por vez, para nao travar
-    private static void capture(Minecraft mc) {
-        if (terrain.size() >= MAX_CHUNKS) return;
+    // Copia as colunas inteiras (todas as alturas), poucas por vez
+    private static void capture(Minecraft mc, Scene scene) {
         int px = (int) Math.floor(mc.thePlayer.posX) >> 4;
         int pz = (int) Math.floor(mc.thePlayer.posZ) >> 4;
-        for (int x = px - 2; x <= px + 2; x++) {
-            for (int z = pz - 2; z <= pz + 2; z++) {
-                if (terrain.containsKey(key(x, z)) || !loaded(mc, x, z)) continue;
-                Chunk chunk = mc.theWorld.getChunkFromChunkCoords(x, z);
-                char[] data = new char[256 * TALL];
-                for (int i = 0; i < data.length; i++) {
-                    net.minecraft.util.BlockPos pos = new net.minecraft.util.BlockPos(
-                            x * 16 + (i & 15), baseY + (i >> 8), z * 16 + ((i >> 4) & 15));
-                    data[i] = (char) Block.getStateId(chunk.getBlockState(pos));
+        int left = 3;
+        for (int x = px - 4; x <= px + 4; x++) {
+            for (int z = pz - 4; z <= pz + 4; z++) {
+                if (left == 0 || saved >= MAX_CHUNKS) return;
+                long k = key(x, z);
+                if (scene.columns.containsKey(k) || !loaded(mc, x, z)) continue;
+                ExtendedBlockStorage[] from = mc.theWorld.getChunkFromChunkCoords(x, z).getBlockStorageArray();
+                char[][] first = new char[16][];
+                char[][] now = new char[16][];
+                for (int i = 0; i < 16; i++) {
+                    if (from[i] == null || from[i].isEmpty()) continue;
+                    first[i] = from[i].getData().clone();
+                    now[i] = from[i].getData().clone();
                 }
-                terrain.put(key(x, z), data);
-                return;
+                scene.columns.put(k, first);
+                scene.latest.put(k, now);
+                scene.order.add(k);
+                saved++;
+                left--;
+            }
+        }
+    }
+
+    // Anota blocos colocados e quebrados durante a partida
+    private static void watchChanges(Minecraft mc, Scene scene) {
+        for (int n = 0; n < 16 && n < scene.order.size(); n++) {
+            cursor = (cursor + 1) % scene.order.size();
+            long k = scene.order.get(cursor);
+            int cx = (int) (k >> 32), cz = (int) k;
+            if (!loaded(mc, cx, cz)) continue;
+            ExtendedBlockStorage[] from = mc.theWorld.getChunkFromChunkCoords(cx, cz).getBlockStorageArray();
+            char[][] old = scene.latest.get(k);
+            for (int i = 0; i < 16; i++) {
+                char[] data = from[i] == null ? null : from[i].getData();
+                if (data == null && old[i] == null) continue;
+                if (data != null && old[i] != null && Arrays.equals(data, old[i])) continue;
+                if (old[i] == null) old[i] = new char[4096];
+                for (int j = 0; j < 4096; j++) {
+                    char state = data == null ? 0 : data[j];
+                    if (state == old[i][j] || scene.changes.size() >= 100000) continue;
+                    old[i][j] = state;
+                    scene.changes.add(new int[] {frames.size(), cx * 16 + (j & 15),
+                            i * 16 + (j >> 8), cz * 16 + ((j >> 4) & 15), state});
+                }
             }
         }
     }
@@ -219,11 +278,8 @@ public class Replay {
         String name = new SimpleDateFormat("dd-MM-yyyy_HH-mm-ss").format(new Date());
         try {
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(
-                    new FileOutputStream(new File(folder(), name + ".mr2")))));
+                    new FileOutputStream(new File(folder(), name + ".mr3")))));
             try {
-                out.writeInt(originX);
-                out.writeInt(originZ);
-                out.writeInt(baseY);
                 out.writeInt(infos.size());
                 for (Map.Entry<Integer, Info> e : infos.entrySet()) {
                     Info i = e.getValue();
@@ -237,7 +293,9 @@ public class Replay {
                     for (int a : i.armor) out.writeInt(a);
                 }
                 out.writeInt(frames.size());
-                for (Snap[] frame : frames) {
+                for (int n = 0; n < frames.size(); n++) {
+                    Snap[] frame = frames.get(n);
+                    out.writeByte(sceneOf.get(n));
                     out.writeByte(frame.length);
                     for (Snap s : frame) {
                         out.writeInt(s.key);
@@ -253,10 +311,22 @@ public class Replay {
                         out.writeBoolean(s.swing);
                     }
                 }
-                out.writeInt(terrain.size());
-                for (Map.Entry<Long, char[]> e : terrain.entrySet()) {
-                    out.writeLong(e.getKey());
-                    for (char c : e.getValue()) out.writeChar(c);
+                out.writeInt(scenes.size());
+                for (Scene scene : scenes) {
+                    out.writeInt(scene.columns.size());
+                    for (Map.Entry<Long, char[][]> e : scene.columns.entrySet()) {
+                        out.writeLong(e.getKey());
+                        for (char[] section : e.getValue()) {
+                            out.writeBoolean(section != null);
+                            if (section != null) {
+                                for (char c : section) out.writeChar(c);
+                            }
+                        }
+                    }
+                    out.writeInt(scene.changes.size());
+                    for (int[] change : scene.changes) {
+                        for (int v : change) out.writeInt(v);
+                    }
                 }
             } finally {
                 out.close();
@@ -266,7 +336,8 @@ public class Replay {
             message("Nao consegui salvar: " + e.getMessage());
         }
         frames.clear();
-        terrain.clear();
+        sceneOf.clear();
+        scenes.clear();
     }
 
     // ---------- Replay ----------
@@ -277,16 +348,12 @@ public class Replay {
         if (watching) leave(mc);
         frames.clear();
         infos.clear();
-        terrain.clear();
+        scenes.clear();
+        sceneOf.clear();
         try {
             DataInputStream in = new DataInputStream(new BufferedInputStream(
                     new GZIPInputStream(new FileInputStream(file))));
             try {
-                int savedX = in.readInt();
-                int savedZ = in.readInt();
-                int savedY = in.readInt();
-                int chunkX = ((int) Math.floor(mc.thePlayer.posX) >> 4) - savedX;
-                int chunkZ = ((int) Math.floor(mc.thePlayer.posZ) >> 4) - savedZ;
                 for (int n = in.readInt(); n > 0; n--) {
                     int k = in.readInt();
                     Info i = new Info();
@@ -302,14 +369,15 @@ public class Replay {
                 }
                 int count = in.readInt();
                 for (int n = 0; n < count && n < MAX; n++) {
+                    sceneOf.add((int) in.readByte());
                     Snap[] frame = new Snap[in.readByte()];
                     for (int j = 0; j < frame.length; j++) {
                         Snap s = new Snap();
                         s.key = in.readInt();
                         s.item = in.readShort();
-                        s.x = in.readFloat() + chunkX * 16;
-                        s.y = in.readFloat() + HEIGHT - savedY;
-                        s.z = in.readFloat() + chunkZ * 16;
+                        s.x = in.readFloat();
+                        s.y = in.readFloat();
+                        s.z = in.readFloat();
                         s.yaw = in.readFloat();
                         s.pitch = in.readFloat();
                         s.head = in.readFloat();
@@ -321,11 +389,23 @@ public class Replay {
                     frames.add(frame);
                 }
                 for (int n = in.readInt(); n > 0; n--) {
-                    long saved = in.readLong();
-                    char[] data = new char[256 * TALL];
-                    for (int i = 0; i < data.length; i++) data[i] = in.readChar();
-                    long moved = key((int) (saved >> 32) + chunkX, (int) saved + chunkZ);
-                    terrain.put(moved, data);
+                    Scene scene = new Scene();
+                    for (int c = in.readInt(); c > 0; c--) {
+                        long k = in.readLong();
+                        char[][] column = new char[16][];
+                        for (int i = 0; i < 16; i++) {
+                            if (!in.readBoolean()) continue;
+                            column[i] = new char[4096];
+                            for (int j = 0; j < 4096; j++) column[i][j] = in.readChar();
+                        }
+                        scene.columns.put(k, column);
+                    }
+                    for (int c = in.readInt(); c > 0; c--) {
+                        int[] change = new int[5];
+                        for (int i = 0; i < 5; i++) change[i] = in.readInt();
+                        scene.changes.add(change);
+                    }
+                    scenes.add(scene);
                 }
             } finally {
                 in.close();
@@ -335,9 +415,9 @@ public class Replay {
         }
         if (frames.isEmpty() || frames.get(0).length == 0) return "Gravacao vazia.";
 
-        pending.clear();
-        pending.addAll(terrain.keySet());
-        undo.clear();
+        sceneNow = -1;
+        built.clear();
+        originals.clear();
         actors.clear();
         level = mc.theWorld;
         time = 0;
@@ -346,7 +426,7 @@ public class Replay {
         paused = false;
         lastNano = System.nanoTime();
         watching = true;
-        lastJump = System.currentTimeMillis() + 2000;
+        jump = false;
 
         // Leva voce ate a cena, no criativo e voando
         backX = mc.thePlayer.posX;
@@ -388,43 +468,87 @@ public class Replay {
         watching = false;
         if (mc.theWorld != null && mc.theWorld == level) {
             for (int k : actors.keySet()) mc.theWorld.removeEntityFromWorld(-2000 - k);
-            for (Map.Entry<Long, char[]> e : undo.entrySet()) build(mc, e.getKey(), e.getValue(), null);
+            restore(mc);
             if (mc.thePlayer != null) {
                 moveMe(mc, backX, backY, backZ,
                         backMode == null ? WorldSettings.GameType.SURVIVAL : backMode);
             }
         }
         actors.clear();
-        undo.clear();
-        pending.clear();
-        terrain.clear();
+        originals.clear();
+        built.clear();
+        scenes.clear();
+        sceneOf.clear();
         frames.clear();
         infos.clear();
         level = null;
     }
 
-    // Escreve direto na memoria do chunk: muito mais leve que bloco por bloco
-    private static void build(Minecraft mc, long chunkKey, char[] data, char[] old) {
-        int cx = (int) (chunkKey >> 32), cz = (int) chunkKey;
-        if (!loaded(mc, cx, cz)) return;
-        ExtendedBlockStorage[] sections = mc.theWorld.getChunkFromChunkCoords(cx, cz).getBlockStorageArray();
+    private static ExtendedBlockStorage newSection(Minecraft mc, int index, char[] data) {
         boolean sky = !mc.theWorld.provider.getHasNoSky();
-        for (int i = 0; i < data.length; i++) {
-            int y = HEIGHT + (i >> 8), x = i & 15, z = (i >> 4) & 15;
-            ExtendedBlockStorage section = sections[y >> 4];
-            if (section == null) {
-                section = sections[y >> 4] = new ExtendedBlockStorage(y >> 4 << 4, sky);
-                if (sky) {
-                    for (int j = 0; j < 4096; j++) {
-                        section.setExtSkylightValue(j & 15, j >> 8, (j >> 4) & 15, 15);
-                    }
-                }
-            }
-            if (old != null) old[i] = (char) Block.getStateId(section.get(x, y & 15, z));
-            section.set(x, y & 15, z, Block.getStateById(data[i]));
+        ExtendedBlockStorage section = new ExtendedBlockStorage(index * 16, sky);
+        if (data != null) section.setData(data.clone());
+        section.removeInvalidBlocks();
+        if (sky) {
+            for (int j = 0; j < 4096; j++) section.setExtSkylightValue(j & 15, j >> 8, (j >> 4) & 15, 15);
         }
-        mc.theWorld.markBlockRangeForRenderUpdate(cx * 16, HEIGHT, cz * 16,
-                cx * 16 + 15, HEIGHT + TALL - 1, cz * 16 + 15);
+        return section;
+    }
+
+    private static void redraw(Minecraft mc, int cx, int cz) {
+        mc.theWorld.markBlockRangeForRenderUpdate(cx * 16, 0, cz * 16, cx * 16 + 15, 255, cz * 16 + 15);
+    }
+
+    // Devolve os blocos de verdade do seu mundo
+    private static void restore(Minecraft mc) {
+        for (Map.Entry<Chunk, ExtendedBlockStorage[]> e : originals.entrySet()) {
+            System.arraycopy(e.getValue(), 0, e.getKey().getBlockStorageArray(), 0, 16);
+            redraw(mc, e.getKey().xPosition, e.getKey().zPosition);
+        }
+        originals.clear();
+    }
+
+    // Mostra o mapa do instante atual, so na sua tela
+    private static void world(Minecraft mc, int index) {
+        int wanted = sceneOf.get(index);
+        if (wanted != sceneNow || index < lastIndex) {
+            // So teleporta quando a cena muda de lugar (ex: a partida comecou)
+            if (wanted != sceneNow) jump = true;
+            restore(mc);
+            built.clear();
+            sceneNow = wanted;
+            changeAt = 0;
+            for (Map.Entry<Long, char[][]> e : scenes.get(wanted).columns.entrySet()) {
+                ExtendedBlockStorage[] column = new ExtendedBlockStorage[16];
+                for (int i = 0; i < 16; i++) {
+                    if (e.getValue()[i] != null) column[i] = newSection(mc, i, e.getValue()[i]);
+                }
+                built.put(e.getKey(), column);
+            }
+        }
+        List<int[]> changes = scenes.get(sceneNow).changes;
+        while (changeAt < changes.size() && changes.get(changeAt)[0] <= index) {
+            int[] c = changes.get(changeAt++);
+            ExtendedBlockStorage[] column = built.get(key(c[1] >> 4, c[3] >> 4));
+            if (column == null) continue;
+            int i = c[2] >> 4;
+            if (column[i] == null) column[i] = newSection(mc, i, null);
+            column[i].getData()[(c[2] & 15) << 8 | (c[3] & 15) << 4 | (c[1] & 15)] = (char) c[4];
+            column[i].removeInvalidBlocks();
+            mc.theWorld.markBlockRangeForRenderUpdate(c[1], c[2], c[3], c[1], c[2], c[3]);
+        }
+        for (Map.Entry<Long, ExtendedBlockStorage[]> e : built.entrySet()) {
+            int cx = (int) (e.getKey() >> 32), cz = e.getKey().intValue();
+            if (!loaded(mc, cx, cz)) continue;
+            Chunk chunk = mc.theWorld.getChunkFromChunkCoords(cx, cz);
+            ExtendedBlockStorage[] shown = chunk.getBlockStorageArray();
+            boolean different = false;
+            for (int i = 0; i < 16; i++) different |= shown[i] != e.getValue()[i];
+            if (!different) continue;
+            if (!originals.containsKey(chunk)) originals.put(chunk, shown.clone());
+            System.arraycopy(e.getValue(), 0, shown, 0, 16);
+            redraw(mc, cx, cz);
+        }
     }
 
     private static ItemStack stack(int itemId) {
@@ -486,27 +610,23 @@ public class Replay {
     }
 
     private static void playTick(Minecraft mc) {
-        for (int n = 0; n < 2 && !pending.isEmpty(); n++) {
-            long chunk = pending.removeFirst();
-            if (loaded(mc, (int) (chunk >> 32), (int) chunk)) {
-                char[] old = new char[256 * TALL];
-                build(mc, chunk, terrain.get(chunk), old);
-                undo.put(chunk, old);
-            } else {
-                pending.add(chunk);
-            }
-        }
         int index = Math.min((int) time, frames.size() - 1);
         Snap[] frame = frames.get(index);
         Snap[] before = frames.get(Math.max(0, index - 1));
+        world(mc, index);
         Set<Integer> here = new HashSet<Integer>();
         for (Snap s : frame) {
+            // Sem o chao carregado o boneco ficaria invisivel: espera carregar
+            if (!loaded(mc, (int) Math.floor(s.x) >> 4, (int) Math.floor(s.z) >> 4)) continue;
             here.add(s.key);
             EntityLivingBase e = actors.get(s.key);
+            // O chunk recarregou e levou o boneco junto
+            if (e != null && mc.theWorld.getEntityByID(-2000 - s.key) != e) e = null;
             if (e == null) {
                 e = spawn(mc, s.key);
                 if (e == null) continue;
                 place(e, s, s, 0);
+                e.forceSpawn = true;
                 mc.theWorld.addEntityToWorld(-2000 - s.key, e);
                 actors.put(s.key, e);
             }
@@ -530,21 +650,21 @@ public class Replay {
             }
         }
         lastIndex = index;
-        follow(mc, find(frame, frame.length > 0 ? frame[0].key : 0, null));
+        if (jump && frame.length > 0) {
+            jump = false;
+            follow(mc, frame[0]);
+        }
     }
 
-    // Teleporta voce junto quando o seu boneco se afasta
+    // Leva voce para onde o seu boneco foi
     private static void follow(Minecraft mc, final Snap me) {
-        if (me == null || System.currentTimeMillis() - lastJump < 1000
-                || mc.thePlayer.getDistanceSq(me.x, me.y, me.z) < 12 * 12) return;
-        lastJump = System.currentTimeMillis();
         final IntegratedServer server = mc.getIntegratedServer();
         final UUID id = mc.thePlayer.getUniqueID();
         if (server == null) return;
         server.addScheduledTask(new Runnable() {
             public void run() {
                 EntityPlayerMP player = server.getConfigurationManager().getPlayerByUUID(id);
-                if (player != null && watching) player.setPositionAndUpdate(me.x, me.y + 2, me.z);
+                if (player != null && watching) player.setPositionAndUpdate(me.x, me.y + 3, me.z);
             }
         });
     }
@@ -564,7 +684,7 @@ public class Replay {
         }
         if (recording && !mc.isGamePaused()) {
             recordTick(mc);
-            if (frames.size() >= MAX || mc.theWorld.provider.getDimensionId() != dimension) stop(mc);
+            if (frames.size() >= MAX) stop(mc);
         }
         if (watching) playTick(mc);
     }
@@ -624,7 +744,7 @@ public class Replay {
             buttonList.clear();
             files = folder().listFiles(new FilenameFilter() {
                 public boolean accept(File dir, String name) {
-                    return name.endsWith(".mr2");
+                    return name.endsWith(".mr3");
                 }
             });
             if (files == null) files = new File[0];
@@ -673,7 +793,7 @@ public class Replay {
             drawRect(0, 0, width, height, 0xCC0B0418);
             drawCenteredString(fontRendererObj, "GALERIA DE REPLAYS", width / 2, 14, 0xB57BFF);
             for (int row = 0; row < 5 && page * 5 + row < files.length; row++) {
-                String name = files[page * 5 + row].getName().replace(".mr2", "").replace('_', ' ');
+                String name = files[page * 5 + row].getName().replace(".mr3", "").replace('_', ' ');
                 drawString(fontRendererObj, name, width / 2 - 140, 40 + row * 24, 0xFFFFFF);
             }
             if (files.length == 0) {
