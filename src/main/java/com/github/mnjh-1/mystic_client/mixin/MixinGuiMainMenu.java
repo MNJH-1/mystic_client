@@ -1,4 +1,4 @@
-package com.example.mixin;
+package com.github.mnjh-1.mystic_client.mixin;
 
 import net.minecraft.client.gui.GuiMainMenu;
 import org.spongepowered.asm.mixin.Mixin;
