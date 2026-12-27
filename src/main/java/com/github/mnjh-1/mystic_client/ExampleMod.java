@@ -1,4 +1,4 @@
-package com.github.mnjh-1.mystic_client;
+package com.github.mnjh1.mystic_client;
 
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.init.Blocks;
