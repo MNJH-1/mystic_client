@@ -9,6 +9,14 @@ import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.network.NetworkPlayerInfo;
+import net.minecraft.client.renderer.RenderHelper;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.entity.Entity;
+import net.minecraft.item.ItemStack;
+import net.minecraft.potion.Potion;
+import net.minecraft.potion.PotionEffect;
+import net.minecraft.util.MouseHelper;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraftforge.client.event.FOVUpdateEvent;
 import net.minecraftforge.client.event.MouseEvent;
@@ -24,17 +32,19 @@ import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
-@Mod(modid = "mysticmenu", name = "Mystic Client", version = "1.5", clientSideOnly = true)
+@Mod(modid = "mysticmenu", name = "Mystic Client", version = "1.6", clientSideOnly = true)
 public class MysticClient {
 
     static final String[] NAMES = {"FPS", "Coordenadas", "CPS", "Teclas WASD", "Toggle Sprint",
-            "Sem Chuva", "Arco-iris", "FOV Dinamico"};
-    static final boolean[] ON = {true, true, false, false, false, false, false, true};
+            "Sem Chuva", "Arco-iris", "FOV Dinamico",
+            "Armadura", "Pocoes", "Ping"};
+    static final boolean[] ON = {true, true, false, false, false, false, false, true,
+            false, false, false};
 
-    // Posicoes de: FPS, Coordenadas, CPS, Teclas
-    static final int[][] DEFAULT = {{4, 4}, {4, 26}, {4, 48}, {4, 72}};
-    static final int[][] POS = {{4, 4}, {4, 26}, {4, 48}, {4, 72}};
-    static final int[][] SIZE = {{60, 16}, {120, 16}, {86, 16}, {64, 78}};
+    // Posicoes de: FPS, Coordenadas, CPS, Teclas, Armadura, Pocoes, Ping
+    static final int[][] DEFAULT = {{4, 4}, {4, 26}, {4, 48}, {4, 72}, {200, 4}, {300, 40}, {100, 4}};
+    static final int[][] POS = {{4, 4}, {4, 26}, {4, 48}, {4, 72}, {200, 4}, {300, 40}, {100, 4}};
+    static final int[][] SIZE = {{60, 16}, {120, 16}, {86, 16}, {64, 78}, {52, 72}, {110, 46}, {60, 16}};
 
     static final List<Long> left = new ArrayList<Long>();
     static final List<Long> right = new ArrayList<Long>();
@@ -47,6 +57,75 @@ public class MysticClient {
         if (!ON[7]) event.newfov = 1.0F;
     }
     private Float normalFov;
+
+    // Teclas escolhidas: zoom, freelook, menu
+    static final String[] KEY_NAMES = {"Zoom", "Freelook", "Menu"};
+    static final int[] KEYS = {Keyboard.KEY_C, Keyboard.KEY_V, Keyboard.KEY_X};
+    static boolean freelookToggle = false;
+    static boolean looking, swapped;
+    static float camYaw, camPitch;
+    private float yaw, pitch, prevYaw, prevPitch;
+    private int oldView;
+
+    // Otimizacao de FPS
+    static boolean boost = false;
+    private boolean boostChecked = false;
+
+    static boolean enabled(int hud) {
+        return ON[hud < 4 ? hud : hud + 4];
+    }
+
+    // Com o freelook ligado o mouse move so a camera
+    static class CamMouse extends MouseHelper {
+        @Override
+        public void mouseXYChange() {
+            super.mouseXYChange();
+            if (!looking) return;
+            Minecraft mc = Minecraft.getMinecraft();
+            float f = mc.gameSettings.mouseSensitivity * 0.6F + 0.2F;
+            float speed = f * f * f * 8F * 0.15F;
+            camYaw += deltaX * speed;
+            camPitch -= deltaY * speed * (mc.gameSettings.invertMouse ? -1 : 1);
+            camPitch = Math.max(-90F, Math.min(90F, camPitch));
+            deltaX = 0;
+            deltaY = 0;
+        }
+    }
+
+    static void setBoost(Minecraft mc, boolean on) {
+        if (on) {
+            // Guarda os graficos de antes para poder voltar
+            boolean alreadyLight = !mc.gameSettings.fancyGraphics
+                    && mc.gameSettings.particleSetting == 2 && mc.gameSettings.clouds == 0;
+            if (!boost && !alreadyLight) {
+                config.get("antes", "fancy", true).set(mc.gameSettings.fancyGraphics);
+                config.get("antes", "particulas", 0).set(mc.gameSettings.particleSetting);
+                config.get("antes", "nuvens", 2).set(mc.gameSettings.clouds);
+                config.get("antes", "sombras", true).set(mc.gameSettings.entityShadows);
+                config.get("antes", "luz", 2).set(mc.gameSettings.ambientOcclusion);
+            }
+            if (!boost) {
+                config.get("antes", "distancia", 8).set(mc.gameSettings.renderDistanceChunks);
+            }
+            mc.gameSettings.fancyGraphics = false;
+            mc.gameSettings.particleSetting = 2;
+            mc.gameSettings.clouds = 0;
+            mc.gameSettings.entityShadows = false;
+            mc.gameSettings.ambientOcclusion = 0;
+            mc.gameSettings.renderDistanceChunks = Math.min(6, mc.gameSettings.renderDistanceChunks);
+        } else {
+            mc.gameSettings.fancyGraphics = config.get("antes", "fancy", true).getBoolean();
+            mc.gameSettings.particleSetting = config.get("antes", "particulas", 0).getInt();
+            mc.gameSettings.clouds = config.get("antes", "nuvens", 2).getInt();
+            mc.gameSettings.entityShadows = config.get("antes", "sombras", true).getBoolean();
+            mc.gameSettings.ambientOcclusion = config.get("antes", "luz", 2).getInt();
+            mc.gameSettings.renderDistanceChunks = config.get("antes", "distancia", 8).getInt();
+        }
+        boost = on;
+        mc.gameSettings.saveOptions();
+        mc.renderGlobal.loadRenderers();
+        save();
+    }
 
     // Mira: ligada, formato, cor, tamanho, espessura, espaco, contorno
     static final int[] CH = {1, 0, 0, 5, 1, 2, 1};
@@ -68,6 +147,11 @@ public class MysticClient {
         for (int i = 0; i < CH.length; i++) {
             CH[i] = config.get("mira", "v" + i, CH[i]).getInt();
         }
+        for (int i = 0; i < KEYS.length; i++) {
+            KEYS[i] = config.get("teclas", "k" + i, KEYS[i]).getInt();
+        }
+        freelookToggle = config.get("teclas", "alternar", false).getBoolean();
+        boost = config.get("fps", "otimizar", false).getBoolean();
         config.save();
     }
 
@@ -82,12 +166,18 @@ public class MysticClient {
         for (int i = 0; i < CH.length; i++) {
             config.get("mira", "v" + i, 0).set(CH[i]);
         }
+        for (int i = 0; i < KEYS.length; i++) {
+            config.get("teclas", "k" + i, 0).set(KEYS[i]);
+        }
+        config.get("teclas", "alternar", false).set(freelookToggle);
+        config.get("fps", "otimizar", false).set(boost);
         config.save();
     }
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         MinecraftForge.EVENT_BUS.register(this);
+        Minecraft.getMinecraft().mouseHelper = new CamMouse();
     }
 
     // Abre o menu com X ou Shift direito
@@ -95,10 +185,25 @@ public class MysticClient {
     public void onKey(InputEvent.KeyInputEvent event) {
         int key = Keyboard.getEventKey();
         Minecraft mc = Minecraft.getMinecraft();
-        if (Keyboard.getEventKeyState() && mc.currentScreen == null
-                && (key == Keyboard.KEY_X || key == Keyboard.KEY_RSHIFT)) {
+        if (!Keyboard.getEventKeyState() || mc.currentScreen != null) return;
+        if (key == KEYS[2] || key == Keyboard.KEY_RSHIFT) {
             mc.displayGuiScreen(new ModMenu());
+        } else if (key == KEYS[1] && freelookToggle && !Keyboard.isRepeatEvent()) {
+            setLooking(mc, !looking);
         }
+    }
+
+    private void setLooking(Minecraft mc, boolean on) {
+        if (on == looking || mc.thePlayer == null) return;
+        if (on) {
+            camYaw = mc.thePlayer.rotationYaw;
+            camPitch = mc.thePlayer.rotationPitch;
+            oldView = mc.gameSettings.thirdPersonView;
+            mc.gameSettings.thirdPersonView = 1;
+        } else {
+            mc.gameSettings.thirdPersonView = oldView;
+        }
+        looking = on;
     }
 
     @SubscribeEvent
@@ -119,12 +224,17 @@ public class MysticClient {
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
+        // Aplica a otimizacao sozinha ao entrar no mundo
+        if (boost && !boostChecked && mc.theWorld != null) {
+            setBoost(mc, true);
+            boostChecked = true;
+        }
         if (ON[4] && mc.thePlayer != null) {
             KeyBinding.setKeyBindState(mc.gameSettings.keyBindSprint.getKeyCode(), true);
         }
 
-        // Zoom segurando C
-        boolean zoom = mc.currentScreen == null && Keyboard.isKeyDown(Keyboard.KEY_C);
+        // Zoom segurando a tecla escolhida
+        boolean zoom = mc.currentScreen == null && Keyboard.isKeyDown(KEYS[0]);
         if (zoom && normalFov == null) {
             normalFov = mc.gameSettings.fovSetting;
             mc.gameSettings.fovSetting = 25F;
@@ -137,6 +247,33 @@ public class MysticClient {
     @SubscribeEvent
     public void onFrame(TickEvent.RenderTickEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
+        if (event.phase == TickEvent.Phase.START) {
+            boolean can = mc.currentScreen == null && mc.thePlayer != null;
+            if (!can) setLooking(mc, false);
+            else if (!freelookToggle) setLooking(mc, Keyboard.isKeyDown(KEYS[1]));
+
+            Entity view = mc.getRenderViewEntity();
+            if (looking && view != null) {
+                yaw = view.rotationYaw;
+                pitch = view.rotationPitch;
+                prevYaw = view.prevRotationYaw;
+                prevPitch = view.prevRotationPitch;
+                view.rotationYaw = view.prevRotationYaw = camYaw;
+                view.rotationPitch = view.prevRotationPitch = camPitch;
+                swapped = true;
+            }
+        } else if (swapped) {
+            Entity view = mc.getRenderViewEntity();
+            if (view != null) {
+                view.rotationYaw = yaw;
+                view.rotationPitch = pitch;
+                view.prevRotationYaw = prevYaw;
+                view.prevRotationPitch = prevPitch;
+                // A mira volta a ser a do personagem, nao a da camera
+                mc.entityRenderer.getMouseOver(event.renderTickTime);
+            }
+            swapped = false;
+        }
         if (event.phase == TickEvent.Phase.START && ON[5] && mc.theWorld != null) {
             mc.theWorld.setRainStrength(0F);
             mc.theWorld.setThunderStrength(0F);
@@ -151,7 +288,7 @@ public class MysticClient {
         if (mc.gameSettings.showDebugInfo || mc.thePlayer == null) return;
         if (mc.currentScreen instanceof Editor) return;
         for (int i = 0; i < POS.length; i++) {
-            if (ON[i]) draw(mc, i);
+            if (enabled(i)) draw(mc, i);
         }
     }
 
@@ -282,8 +419,8 @@ public class MysticClient {
     static void draw(Minecraft mc, int i) {
         int[] p = place(mc, i);
         int x = p[0], y = p[1];
-        int cps = i >= 2 ? count(left) : 0;
-        int cpsRight = i >= 2 ? count(right) : 0;
+        int cps = i == 2 || i == 3 ? count(left) : 0;
+        int cpsRight = i == 2 || i == 3 ? count(right) : 0;
         if (i == 0) box(mc, x, y, 60, 16, Minecraft.getDebugFPS() + " FPS", false);
         if (i == 1 && mc.thePlayer != null) {
             box(mc, x, y, 120, 16, (int) Math.floor(mc.thePlayer.posX) + " "
@@ -291,6 +428,12 @@ public class MysticClient {
                     + (int) Math.floor(mc.thePlayer.posZ), false);
         }
         if (i == 2) box(mc, x, y, 86, 16, cps + " | " + cpsRight + " CPS", false);
+        if (i == 4) drawArmor(mc, x, y);
+        if (i == 5) drawPotions(mc, x, y);
+        if (i == 6 && mc.thePlayer != null && mc.getNetHandler() != null) {
+            NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(mc.thePlayer.getUniqueID());
+            box(mc, x, y, 60, 16, (info == null ? 0 : info.getResponseTime()) + " ms", false);
+        }
         if (i == 3) {
             box(mc, x + 22, y, 20, 20, "W", mc.gameSettings.keyBindForward.isKeyDown());
             box(mc, x, y + 22, 20, 20, "A", mc.gameSettings.keyBindLeft.isKeyDown());
@@ -306,183 +449,13 @@ public class MysticClient {
         }
     }
 
-    static int rainbow(int shift) {
-        float hue = (System.currentTimeMillis() + shift * 10L) % 3000L / 3000F;
-        return java.awt.Color.HSBtoRGB(hue, 0.8F, 1F) & 0xFFFFFF;
-    }
-
-    // Caixa com sombra roxa e borda azul
-    static void box(Minecraft mc, int x, int y, int w, int h, String text, boolean pressed) {
-        Gui.drawRect(x + 3, y + 3, x + w + 3, y + h + 3, 0xCC2A1A55);
-        Gui.drawRect(x, y, x + w, y + h, 0xFF66DDEE);
-        Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, pressed ? 0xEE101810 : 0xEE7A6E50);
-        mc.fontRendererObj.drawStringWithShadow(text,
-                x + (w - mc.fontRendererObj.getStringWidth(text)) / 2, y + (h - 8) / 2,
-                pressed ? 0x33FF44 : ON[6] ? rainbow(x + y) : 0xFFAA22);
-    }
-
-    public static class PencilButton extends GuiButton {
-        public PencilButton(int id, int x, int y) {
-            super(id, x, y, 18, 18, "");
-        }
-
-        @Override
-        public void drawButton(Minecraft mc, int mouseX, int mouseY) {
-            boolean over = mouseX >= xPosition && mouseY >= yPosition
-                    && mouseX < xPosition + 18 && mouseY < yPosition + 18;
-            drawRect(xPosition, yPosition, xPosition + 18, yPosition + 18,
-                    over ? 0xFF6A2FB5 : 0xFF33205A);
-            for (int i = 0; i < 12; i++) {
-                int color = i < 2 ? 0xFF222222 : i < 4 ? 0xFFE8C090
-                        : i < 10 ? 0xFFFFCC22 : 0xFFFF6688;
-                int px = xPosition + 2 + i;
-                int py = yPosition + 13 - i;
-                drawRect(px, py, px + 3, py + 3, color);
-            }
-        }
-    }
-
-    // Tela para arrastar cada item
-    public static class Editor extends GuiScreen {
-        private int dragging = -1;
-        private int offsetX, offsetY;
-
-        @Override
-        public void initGui() {
-            buttonList.clear();
-            buttonList.add(new GuiButton(0, width / 2 - 102, height - 28, 100, 20, "Pronto"));
-            buttonList.add(new GuiButton(1, width / 2 + 2, height - 28, 100, 20, "Resetar"));
-        }
-
-        @Override
-        protected void actionPerformed(GuiButton button) throws IOException {
-            if (button.id == 0) mc.displayGuiScreen(new ModMenu());
-            if (button.id == 1) {
-                for (int i = 0; i < POS.length; i++) {
-                    POS[i][0] = DEFAULT[i][0];
-                    POS[i][1] = DEFAULT[i][1];
-                }
-            }
-        }
-
-        @Override
-        protected void mouseClicked(int mouseX, int mouseY, int button) throws IOException {
-            for (int i = POS.length - 1; i >= 0; i--) {
-                int[] p = place(mc, i);
-                if (ON[i] && mouseX >= p[0] && mouseX < p[0] + SIZE[i][0]
-                        && mouseY >= p[1] && mouseY < p[1] + SIZE[i][1]) {
-                    dragging = i;
-                    offsetX = mouseX - p[0];
-                    offsetY = mouseY - p[1];
-                    return;
-                }
-            }
-            super.mouseClicked(mouseX, mouseY, button);
-        }
-
-        @Override
-        protected void mouseClickMove(int mouseX, int mouseY, int button, long time) {
-            if (dragging < 0) return;
-            POS[dragging][0] = mouseX - offsetX;
-            POS[dragging][1] = mouseY - offsetY;
-            POS[dragging] = place(mc, dragging);
-        }
-
-        @Override
-        protected void mouseReleased(int mouseX, int mouseY, int button) {
-            dragging = -1;
-            super.mouseReleased(mouseX, mouseY, button);
-        }
-
-        @Override
-        public void onGuiClosed() {
-            save();
-        }
-
-        @Override
-        public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-            drawRect(0, 0, width, height, 0x66000000);
-            drawCenteredString(fontRendererObj, "Arraste para mover (ligue o item no menu)",
-                    width / 2, height / 2, 0xC99BFF);
-            for (int i = 0; i < POS.length; i++) {
-                if (ON[i]) draw(mc, i);
-            }
-            super.drawScreen(mouseX, mouseY, partialTicks);
-        }
-
-        @Override
-        public boolean doesGuiPauseGame() {
-            return false;
-        }
-    }
-
-    public static class ModMenu extends GuiScreen {
-        @Override
-        public void initGui() {
-            buttonList.clear();
-            for (int i = 0; i < NAMES.length; i++) {
-                buttonList.add(new GuiButton(i, width / 2 - 132 + (i % 2) * 134,
-                        height / 2 - 40 + (i / 2) * 24, 130, 20, label(i)));
-            }
-            buttonList.add(new GuiButton(98, width / 2 + 2, height / 2 + 56, 130, 20, "Mira..."));
-            buttonList.add(new GuiButton(97, width / 2 - 132, height / 2 + 56, 130, 20, "Otimizar FPS"));
-            buttonList.add(new PencilButton(99, width / 2 + 116, height / 2 - 66));
-        }
-
-        private String label(int i) {
-            return NAMES[i] + ": " + (ON[i] ? "\u00a7aLIGADO" : "\u00a7cDESLIGADO");
-        }
-
-        @Override
-        protected void actionPerformed(GuiButton button) throws IOException {
-            if (button.id == 97) {
-                // Graficos leves (da para voltar nas Opcoes de Video)
-                mc.gameSettings.fancyGraphics = false;
-                mc.gameSettings.particleSetting = 2;
-                mc.gameSettings.clouds = 0;
-                mc.gameSettings.entityShadows = false;
-                mc.gameSettings.ambientOcclusion = 0;
-                mc.gameSettings.saveOptions();
-                mc.renderGlobal.loadRenderers();
-                button.displayString = "Otimizado!";
-                return;
-            }
-            if (button.id == 98) {
-                mc.displayGuiScreen(new CrosshairScreen());
-                return;
-            }
-            if (button.id == 99) {
-                mc.displayGuiScreen(new Editor());
-                return;
-            }
-            int i = button.id;
-            ON[i] = !ON[i];
-            button.displayString = label(i);
-            save();
-            if (i == 4 && !ON[i]) {
-                KeyBinding.setKeyBindState(mc.gameSettings.keyBindSprint.getKeyCode(), false);
-            }
-        }
-
-        @Override
-        protected void keyTyped(char typed, int key) throws IOException {
-            if (key == Keyboard.KEY_X || key == Keyboard.KEY_RSHIFT) {
-                mc.displayGuiScreen(null);
-            } else {
-                super.keyTyped(typed, key);
-            }
-        }
-
-        @Override
-        public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-            drawRect(width / 2 - 140, height / 2 - 70, width / 2 + 140, height / 2 + 82, 0xDD1B0B33);
-            drawCenteredString(fontRendererObj, "MYSTIC CLIENT", width / 2, height / 2 - 58, 0xB57BFF);
-            super.drawScreen(mouseX, mouseY, partialTicks);
-        }
-
-        @Override
-        public boolean doesGuiPauseGame() {
-            return false;
-        }
-    }
-}
+    static void drawArmor(Minecraft mc, int x, int y) {
+        if (mc.thePlayer == null) return;
+        boolean empty = true;
+        for (int slot = 0; slot < 4; slot++) {
+            ItemStack item = mc.thePlayer.inventory.armorInventory[3 - slot];
+            if (item == null) continue;
+            empty = false;
+            int row = y + slot * 18;
+            RenderHelper.enableGUIStandardItemLighting();
+    
