@@ -40,22 +40,22 @@ public class Replay {
     static final int MAX_CHUNKS = 900;
 
     // Um mapa visitado (lobby, sala de espera, partida...)
-    static class Scene {
+    static class Scene implements Serializable {
         final Map<Long, char[][]> columns = new LinkedHashMap<Long, char[][]>(); // como era ao chegar
-        final Map<Long, char[][]> latest = new HashMap<Long, char[][]>();        // como esta agora
+        transient final Map<Long, char[][]> latest = new HashMap<Long, char[][]>();        // como esta agora
         final List<Long> order = new ArrayList<Long>();
         final List<int[]> changes = new ArrayList<int[]>(); // instante, x, y, z, bloco
     }
 
     // Quem apareceu na gravacao
-    static class Info {
+    static class Info implements Serializable {
         String type = "", name = "", skin = "", signature = "", model = "default";
         UUID uuid;
         int[] armor = new int[4];
     }
 
     // Onde estava em cada instante
-    static class Snap {
+    static class Snap implements Serializable {
         int key, item;
         float x, y, z, yaw, pitch, head, body;
         boolean sneak, swing;
@@ -277,57 +277,13 @@ public class Replay {
         if (frames.isEmpty()) return;
         String name = new SimpleDateFormat("dd-MM-yyyy_HH-mm-ss").format(new Date());
         try {
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(
-                    new FileOutputStream(new File(folder(), name + ".mr3")))));
+            ObjectOutputStream out = new ObjectOutputStream(new GZIPOutputStream(
+                    new BufferedOutputStream(new FileOutputStream(new File(folder(), name + ".mr4")))));
             try {
-                out.writeInt(infos.size());
-                for (Map.Entry<Integer, Info> e : infos.entrySet()) {
-                    Info i = e.getValue();
-                    out.writeInt(e.getKey());
-                    out.writeUTF(i.type);
-                    out.writeUTF(i.name);
-                    out.writeUTF(i.skin);
-                    out.writeUTF(i.signature);
-                    out.writeUTF(i.model);
-                    out.writeUTF(i.uuid == null ? "" : i.uuid.toString());
-                    for (int a : i.armor) out.writeInt(a);
-                }
-                out.writeInt(frames.size());
-                for (int n = 0; n < frames.size(); n++) {
-                    Snap[] frame = frames.get(n);
-                    out.writeByte(sceneOf.get(n));
-                    out.writeByte(frame.length);
-                    for (Snap s : frame) {
-                        out.writeInt(s.key);
-                        out.writeShort(s.item);
-                        out.writeFloat(s.x);
-                        out.writeFloat(s.y);
-                        out.writeFloat(s.z);
-                        out.writeFloat(s.yaw);
-                        out.writeFloat(s.pitch);
-                        out.writeFloat(s.head);
-                        out.writeFloat(s.body);
-                        out.writeBoolean(s.sneak);
-                        out.writeBoolean(s.swing);
-                    }
-                }
-                out.writeInt(scenes.size());
-                for (Scene scene : scenes) {
-                    out.writeInt(scene.columns.size());
-                    for (Map.Entry<Long, char[][]> e : scene.columns.entrySet()) {
-                        out.writeLong(e.getKey());
-                        for (char[] section : e.getValue()) {
-                            out.writeBoolean(section != null);
-                            if (section != null) {
-                                for (char c : section) out.writeChar(c);
-                            }
-                        }
-                    }
-                    out.writeInt(scene.changes.size());
-                    for (int[] change : scene.changes) {
-                        for (int v : change) out.writeInt(v);
-                    }
-                }
+                out.writeObject(new HashMap<Integer, Info>(infos));
+                out.writeObject(new ArrayList<Snap[]>(frames));
+                out.writeObject(new ArrayList<Integer>(sceneOf));
+                out.writeObject(new ArrayList<Scene>(scenes));
             } finally {
                 out.close();
             }
@@ -342,6 +298,7 @@ public class Replay {
 
     // ---------- Replay ----------
 
+    @SuppressWarnings("unchecked")
     static String play(Minecraft mc, File file) {
         if (!mc.isSingleplayer() || mc.thePlayer == null) return "Entre em Um jogador para assistir.";
         if (recording) return "Pare a gravacao primeiro.";
@@ -351,66 +308,20 @@ public class Replay {
         scenes.clear();
         sceneOf.clear();
         try {
-            DataInputStream in = new DataInputStream(new BufferedInputStream(
-                    new GZIPInputStream(new FileInputStream(file))));
+            ObjectInputStream in = new ObjectInputStream(new GZIPInputStream(
+                    new BufferedInputStream(new FileInputStream(file))));
             try {
-                for (int n = in.readInt(); n > 0; n--) {
-                    int k = in.readInt();
-                    Info i = new Info();
-                    i.type = in.readUTF();
-                    i.name = in.readUTF();
-                    i.skin = in.readUTF();
-                    i.signature = in.readUTF();
-                    i.model = in.readUTF();
-                    String uuid = in.readUTF();
-                    if (!uuid.isEmpty()) i.uuid = UUID.fromString(uuid);
-                    for (int a = 0; a < 4; a++) i.armor[a] = in.readInt();
-                    infos.put(k, i);
-                }
-                int count = in.readInt();
-                for (int n = 0; n < count && n < MAX; n++) {
-                    sceneOf.add((int) in.readByte());
-                    Snap[] frame = new Snap[in.readByte()];
-                    for (int j = 0; j < frame.length; j++) {
-                        Snap s = new Snap();
-                        s.key = in.readInt();
-                        s.item = in.readShort();
-                        s.x = in.readFloat();
-                        s.y = in.readFloat();
-                        s.z = in.readFloat();
-                        s.yaw = in.readFloat();
-                        s.pitch = in.readFloat();
-                        s.head = in.readFloat();
-                        s.body = in.readFloat();
-                        s.sneak = in.readBoolean();
-                        s.swing = in.readBoolean();
-                        frame[j] = s;
-                    }
-                    frames.add(frame);
-                }
-                for (int n = in.readInt(); n > 0; n--) {
-                    Scene scene = new Scene();
-                    for (int c = in.readInt(); c > 0; c--) {
-                        long k = in.readLong();
-                        char[][] column = new char[16][];
-                        for (int i = 0; i < 16; i++) {
-                            if (!in.readBoolean()) continue;
-                            column[i] = new char[4096];
-                            for (int j = 0; j < 4096; j++) column[i][j] = in.readChar();
-                        }
-                        scene.columns.put(k, column);
-                    }
-                    for (int c = in.readInt(); c > 0; c--) {
-                        int[] change = new int[5];
-                        for (int i = 0; i < 5; i++) change[i] = in.readInt();
-                        scene.changes.add(change);
-                    }
-                    scenes.add(scene);
-                }
+                infos.putAll((Map<Integer, Info>) in.readObject());
+                frames.addAll((List<Snap[]>) in.readObject());
+                sceneOf.addAll((List<Integer>) in.readObject());
+                scenes.addAll((List<Scene>) in.readObject());
             } finally {
                 in.close();
             }
-        } catch (IOException e) {
+        } catch (Throwable e) {
+            // Arquivo com problema: avisa em vez de fechar o jogo
+            e.printStackTrace();
+            frames.clear();
             return "Gravacao com defeito.";
         }
         if (frames.isEmpty() || frames.get(0).length == 0) return "Gravacao vazia.";
@@ -744,7 +655,7 @@ public class Replay {
             buttonList.clear();
             files = folder().listFiles(new FilenameFilter() {
                 public boolean accept(File dir, String name) {
-                    return name.endsWith(".mr3");
+                    return name.endsWith(".mr4");
                 }
             });
             if (files == null) files = new File[0];
@@ -793,7 +704,7 @@ public class Replay {
             drawRect(0, 0, width, height, 0xCC0B0418);
             drawCenteredString(fontRendererObj, "GALERIA DE REPLAYS", width / 2, 14, 0xB57BFF);
             for (int row = 0; row < 5 && page * 5 + row < files.length; row++) {
-                String name = files[page * 5 + row].getName().replace(".mr3", "").replace('_', ' ');
+                String name = files[page * 5 + row].getName().replace(".mr4", "").replace('_', ' ');
                 drawString(fontRendererObj, name, width / 2 - 140, 40 + row * 24, 0xFFFFFF);
             }
             if (files.length == 0) {
